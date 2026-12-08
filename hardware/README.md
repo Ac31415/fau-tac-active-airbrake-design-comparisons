@@ -1,84 +1,116 @@
-# Hardware-in-the-Loop (HIL) Bench Test: NodeMCU-32S + LSM6DS3TR-C
+# NodeMCU-32S + LSM6DS3TR-C Live Telemetry & Apogee Detection
 
-Step-by-step hardware and software setup for streaming live $50\,\text{Hz}$ 6-DOF IMU telemetry from a **NodeMCU-32S (ESP32S v1.1)** and **Adafruit 4503 (ST LSM6DS3TR-C)** into the MATLAB flight software ([`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m)) to test live telemetry and apogee detection.
+Hardware and firmware setup for running **live $50\,\text{Hz}$ telemetry and real-time apogee detection** with a **NodeMCU-32S (ESP32S v1.1)** and **Adafruit 4503 (ST LSM6DS3TR-C)**.
 
----
-
-## Files in This Folder
-
-- [`esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino) — ESP32 Arduino firmware that polls the LSM6DS3TR-C over $400\,\text{kHz}$ I2C at $104\,\text{Hz}$, streams `IMU,t_s,ax,ay,az,gx,gy,gz,ok` packets at $50\,\text{Hz}$ ($115200\,\text{baud}$), and toggles the onboard `GPIO 2` LED on serial commands (`'A'` = apogee detected, `'R'` = reset).
-- Paired MATLAB host runner: [`scripts/run_live_hil_apogee_test.m`](../scripts/run_live_hil_apogee_test.m).
+Two operating modes are supported:
+1. **Mode 1 — Standalone On-Board ESP32 Apogee FSW (`hardware/esp32_apogee_fsw/`)** *(Recommended)*: Runs the complete 3-state Kalman Filter, actuator observer, 16-step RK4 apogee predictor, nonlinear drag-inversion GNC, $50\,\text{Hz}$ PWM output, and apogee detection natively on the NodeMCU-32S, streaming telemetry over USB serial to Serial Monitor or [`scripts/run_esp32_telemetry_monitor.m`](../scripts/run_esp32_telemetry_monitor.m).
+2. **Mode 2 — MATLAB-Hosted HIL (`hardware/esp32_lsm6ds3trc_telemetry/`)**: Uses the NodeMCU-32S purely as a $50\,\text{Hz}$ I2C-to-USB sensor bridge while MATLAB executes [`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m) via [`scripts/run_live_hil_apogee_test.m`](../scripts/run_live_hil_apogee_test.m).
 
 ---
 
-## 1. IMU-Only Constraints vs. Full Flight Stack
+## Files in `hardware/`
 
-[`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m) fuses axial acceleration (`acc_b(1)`) with barometric altitude (`h_baro`). When bench testing with **only** the LSM6DS3TR-C attached:
-- [`scripts/run_live_hil_apogee_test.m`](../scripts/run_live_hil_apogee_test.m) sets `gnc.kf_r_baro = 1e12` and `gnc.altitude_pad = 0.0` so the 3-state Kalman filter integrates pure IMU acceleration without being pulled down by a dummy `h_baro = 0` value—keeping [`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m) completely unmodified.
-- Keep the board **upright/level** during bench lifts, because tilting by angle $\theta$ without a barometer introduces an uncompensated gravity projection residual $g(\cos\theta - 1)$.
+| Path | Purpose |
+| :--- | :--- |
+| [`esp32_apogee_fsw/esp32_apogee_fsw.ino`](esp32_apogee_fsw/esp32_apogee_fsw.ino) | Standalone NodeMCU-32S Arduino firmware ($50\,\text{Hz}$ on-board FSW + `GPIO 18` PWM + `GPIO 2` LED + USB telemetry). |
+| [`esp32_apogee_fsw/airbrake_gnc_core.h`](esp32_apogee_fsw/airbrake_gnc_core.h) | Portable C++17 GNC, Kalman Filter, RK4 apogee predictor, and actuator observer interface. |
+| [`esp32_apogee_fsw/airbrake_gnc_core.cpp`](esp32_apogee_fsw/airbrake_gnc_core.cpp) | Portable C++17 implementation verified against [`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m) and [`functions/airbrake_apogee_predictor.m`](../functions/airbrake_apogee_predictor.m). |
+| [`tests/test_esp32_gnc_parity.cpp`](tests/test_esp32_gnc_parity.cpp) | Host C++17 numerical parity suite replaying real bench CSV logs and full-scale $5000\,\text{m}$ traces against MATLAB. |
+| [`esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino) | Raw $50\,\text{Hz}$ IMU streamer for Mode 2 (MATLAB-hosted HIL). |
 
 ---
 
-## 2. Wiring (I2C, 3.3V Logic)
+## 1. Wiring (I2C + Actuator PWM, 3.3V Logic)
 
-Connect **4 jumper wires** ($< 15\,\text{cm}$ recommended for clean $400\,\text{kHz}$ I2C):
+Connect **4 I2C jumper wires** ($< 15\,\text{cm}$ recommended for clean $400\,\text{kHz}$ I2C), plus the optional actuator PWM signal wire for Mode 1:
 
-| NodeMCU-32S (ESP32S v1.1) | Adafruit 4503 (LSM6DS3TR-C) | Notes |
+| NodeMCU-32S (ESP32S v1.1) | Destination Pin | Notes |
 | :--- | :--- | :--- |
-| **`3V3`** | **`VIN`** | **Use `3V3`, not `5V`**, so onboard I2C pull-ups stay at ESP32-safe $3.3\,\text{V}$ logic. |
-| **`GND`** | **`GND`** | Common ground reference. |
-| **`GPIO 21`** (`IO21` / `SDA`) | **`SDA`** | Default ESP32 hardware I2C data pin. |
-| **`GPIO 22`** (`IO22` / `SCL`) | **`SCL`** | Default ESP32 hardware I2C clock pin. |
+| **`3V3`** | Adafruit 4503 **`VIN`** | **Use `3V3`, not `5V`**, so onboard I2C pull-ups stay at ESP32-safe $3.3\,\text{V}$ logic. |
+| **`GND`** | Adafruit 4503 **`GND`** | Common ground reference (also tie external servo/actuator BEC ground here if attached). |
+| **`GPIO 21`** (`IO21` / `SDA`) | Adafruit 4503 **`SDA`** | Default ESP32 hardware I2C data line. |
+| **`GPIO 22`** (`IO22` / `SCL`) | Adafruit 4503 **`SCL`** | Default ESP32 hardware I2C clock line. |
+| **`GPIO 18`** (`IO18`) | Airbrake Servo / L16-R **PWM** *(Optional, Mode 1)* | $50\,\text{Hz}$, 16-bit $1000\text{–}2000\,\mu\text{s}$ control pulse (power servo from external $7.4\,\text{V}$ BEC, **never** from ESP32 `3V3`). |
 
-- Leave the `AD0` jumper on the back of the Adafruit 4503 open so the I2C address remains **`0x6A`**.
-- **Axis orientation**: If the breakout sits **flat face-up** on a desk (`+Z` pointing up), leave `FLAT_BOARD_Z_UP = true` in [`scripts/run_live_hil_apogee_test.m`](../scripts/run_live_hil_apogee_test.m) to remap board `+Z` to rocket nose-up `acc_b(1)`. Set `FLAT_BOARD_Z_UP = false` if mounted vertically with silkscreen `+X` pointing up.
+- Leave the `AD0` jumper on the back of the Adafruit 4503 open so the I2C address stays at **`0x6A`**.
+- **Axis Alignment**: If the breakout lies **flat face-up** (`+Z` pointing up), keep `FLAT_BOARD_Z_UP = true` in [`esp32_apogee_fsw/esp32_apogee_fsw.ino`](esp32_apogee_fsw/esp32_apogee_fsw.ino) (or [`scripts/run_live_hil_apogee_test.m`](../scripts/run_live_hil_apogee_test.m)) to map board `+Z` to rocket nose-up `+X` (`acc_b[0]`). Set `FLAT_BOARD_Z_UP = false` if mounted vertically with silkscreen `+X` pointing up.
 
 ---
 
-## 3. Arduino IDE & Library Setup
+## 2. Arduino IDE & Library Setup
 
-1. **USB-to-Serial Driver**: Connect via a data-capable micro-USB cable. Install Silicon Labs **CP210x** (or CH340, depending on your board's USB bridge chip) VCP drivers if no port appears.
-2. **ESP32 Board Support**:
+1. **USB-to-Serial Driver**: Plug in the NodeMCU-32S via a data-capable micro-USB cable. Install Silicon Labs **CP210x** (or CH340, matching your board's USB bridge chip) VCP drivers if no serial port appears.
+2. **ESP32 Board Package**:
    - In Arduino IDE **Settings / Preferences $\to$ Additional Boards Manager URLs**, add:
      `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
-   - Install **`esp32`** by Espressif Systems via **Tools $\to$ Board $\to$ Boards Manager**.
+   - Install **`esp32`** by Espressif Systems via **Tools $\to$ Board $\to$ Boards Manager** (firmware supports both ESP32 Core v2.x and v3.x LEDC PWM APIs).
    - Select **Tools $\to$ Board $\to$ NodeMCU-32S** (or **ESP32 Dev Module**) and choose your USB port under **Tools $\to$ Port**.
 3. **Sensor Library** (see [`sensors_library_docs/README1.md`](../sensors_library_docs/README1.md)):
-   - Open **Sketch $\to$ Include Library $\to$ Manage Libraries...** and install **`Adafruit LSM6DS`** (choose **Install All** to pull in **`Adafruit BusIO`** and **`Adafruit Unified Sensor`**).
-   - **Do NOT use `Arduino_LSM6DS3`** — it is written for built-in Nano 33 IoT boards, hardcodes $\pm 4\,g$, and fails `WHO_AM_I` (`0x69` vs. `0x6A` on the `LSM6DS3TR-C`).
+   - Open **Sketch $\to$ Include Library $\to$ Manage Libraries...** and install **`Adafruit LSM6DS`** (click **Install All** to install **`Adafruit BusIO`** and **`Adafruit Unified Sensor`**).
+   - **Do NOT install `Arduino_LSM6DS3`** — it is built only for Nano 33 IoT boards, locks range at $\pm 4\,g$, and fails `WHO_AM_I` (`0x69` vs. `0x6A` on the `LSM6DS3TR-C`).
 
 ---
 
-## 4. Flashing & Serial Verification
+## 3. Mode 1: Standalone On-Board Apogee Detection on NodeMCU-32S *(Recommended)*
 
-1. Open [`esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino) in Arduino IDE and click **Upload** (if upload stalls on `Connecting......`, hold the **`BOOT`/`IO0`** button briefly).
-2. Open **Tools $\to$ Serial Monitor** at **`115200 baud`** and verify $50\,\text{Hz}$ lines arrive with trailing `,1` (`ok = 1`):
-   ```text
-   HDR,t_s,ax,ay,az,gx,gy,gz,ok
-   IMU,1.2400,0.08120,-0.04310,9.81540,0.00120,-0.00080,0.00050,1
-   ```
-3. **Close Serial Monitor** before launching MATLAB so the USB serial port is released.
+1. Open [`esp32_apogee_fsw/esp32_apogee_fsw.ino`](esp32_apogee_fsw/esp32_apogee_fsw.ino) in Arduino IDE (`airbrake_gnc_core.h` and `airbrake_gnc_core.cpp` in the same folder compile automatically).
+2. Verify top-of-file configuration switches (`BENCH_MODE = true`, `FLAT_BOARD_Z_UP = true`, `ACTIVE_DESIGN = Design2Sliding`) and click **Upload** *(hold **`BOOT`/`IO0`** briefly if upload stalls on `Connecting......`)*.
+3. Keep the board **stationary on the desk for $1.5\,\text{s}$** right after reset while the ESP32 performs its 75-sample bias tare.
 
----
+### Onboard Status LED (`GPIO 2`) & Serial Commands (`115200 baud`)
 
-## 5. Running the MATLAB Live HIL Apogee Test
+| `GPIO 2` LED State | Meaning on NodeMCU-32S |
+| :--- | :--- |
+| **Fast Blink (`200 ms`)** | `ERR,LSM6DS3TRC_NOT_FOUND` — check `3V3`/`GND`/`GPIO 21`/`GPIO 22` wiring. |
+| **Calibration Blink (`100 ms`)** | Running 1.5 s stationary IMU bias calibration (`EVT,CALIB_START` $\to$ `EVT,CALIB_DONE`). |
+| **OFF** | Armed in `MODE_IDLE` (0), `MODE_BOOST` (1), `MODE_BURNOUT_GUARD` (2), or `MODE_ACTIVE_BRAKE` (3). |
+| **SOLID ON** | **Apogee detected natively by ESP32 (`MODE_RETRACT` / `EVT,APOGEE`)**! |
 
-From the repository root in MATLAB:
+Serial Monitor commands (`115200 baud`):
+- Send **`R`**: Restart 1.5 s stationary calibration, turn `GPIO 2` LED OFF, and re-arm `MODE_IDLE`.
+- Send **`S`**: Toggle 50 Hz `FSW,...` CSV telemetry streaming ON/OFF (`EVT,MODE` and `EVT,APOGEE` remain enabled).
+
+### Optional Live MATLAB Visualization & Auto-Export
+Close Arduino Serial Monitor first so the port is free, then run from the repository root:
 ```matlab
-addpath('scripts'); addpath('functions');
-run_live_hil_apogee_test;
+run('scripts/run_esp32_telemetry_monitor.m');
 ```
+MATLAB displays 4 light-themed live panels (`a_x`, `v_z`, `h_est` & `h_pred`, and `u_cmd` + `flight_mode`). Once the ESP32 detects apogee (`mode == 4`), MATLAB exports `results/esp32_apogee_<timestamp>.png`, saves `results/esp32_telemetry_log_<timestamp>.csv`, and stops cleanly while leaving the figure open and the ESP32 `GPIO 2` LED lit.
 
-### Expected Bench Verification Sequence
-1. **Stationary Desk Calibration (`1.5 s`)**: Keep the board completely still while 75 samples are averaged to zero static mounting bias around $g_0 = 9.80665\,\text{m/s}^2$.
-2. **Idle Check (`MODE_IDLE = 0`)**: On the desk, live plots remain flat at $a_x \approx 9.81\,\text{m/s}^2$ and $v_z = 0.00\,\text{m/s}$.
-3. **Apogee Detection (`0 -> 1 -> 2 -> 3 -> 4`)**: Briskly lift the flat board straight upward (`ax > 13.0 m/s^2` triggers `MODE_BOOST`) and sharply decelerate/stop at peak height (`ax < 5.5 m/s^2` triggers `MODE_BURNOUT_GUARD` $\to$ `MODE_ACTIVE_BRAKE`). When `vz_est <= 0.15 m/s`, MATLAB declares **`MODE_RETRACT (APOGEE)`**, sends `'A'` back to illuminate the NodeMCU-32S onboard **`GPIO 2` LED**, annotates the `'Apogee'` vertical marker on all three subplots, exports the figure as `results/live_hil_apogee_<timestamp>.png`, and (with default `STOP_ON_APOGEE = true`) stops live acquisition while keeping the figure open and the LED lit.
-4. **Telemetry & Figure Outputs**: Both the saved apogee plot (`results/live_hil_apogee_<timestamp>.png`) and the CSV telemetry log (`results/live_hil_log_<timestamp>.csv`, when `SAVE_CSV_LOG = true`) share the same timestamp. Closing the figure window or pressing `Ctrl+C` prior to apogee turns off the LED (`'R'`), closes the serial port, and saves the CSV log.
+### Telemetry Packet Formats
+- `EVT,MODE,<t_s>,<mode>,<name>,<h_est>,<vz_est>,<h_pred>` — Flight phase transitions (`0..4`).
+- `EVT,APOGEE,<t_s>,<h_est>,<vz_est>,<h_pred>,<u_cmd>,<pwm_us>` — Emitted once at apogee detection.
+- `FSW,<t_s>,<t_flight>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mode>,<h_est>,<vz_est>,<h_pred>,<u_cmd>,<pwm_us>,<exec_us>,<ok>` — $50\,\text{Hz}$ telemetry record (`exec_us` reports on-board C++ GNC compute time in microseconds).
+
+---
+
+## 4. Mode 2: MATLAB-Hosted HIL (`esp32_lsm6ds3trc_telemetry.ino`)
+
+If you prefer running [`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m) directly inside MATLAB with raw ESP32 IMU packets:
+1. Flash [`esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino) (`115200 baud`).
+2. Close Arduino Serial Monitor and run:
+   ```matlab
+   addpath('scripts'); addpath('functions');
+   run_live_hil_apogee_test;
+   ```
+3. Calibration takes $1.5\,\text{s}$; lifting briskly upward (`ax > 13.0 m/s^2`) and stopping triggers `0 -> 1 -> 2 -> 3 -> 4`, lights `GPIO 2`, exports `results/live_hil_apogee_<timestamp>.png`, and saves `results/live_hil_log_<timestamp>.csv`.
+
+---
+
+## 5. Host Numerical Parity Verification (C++ vs. MATLAB)
+
+To verify that [`esp32_apogee_fsw/airbrake_gnc_core.cpp`](esp32_apogee_fsw/airbrake_gnc_core.cpp) reproduces MATLAB's [`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m) and [`functions/airbrake_apogee_predictor.m`](../functions/airbrake_apogee_predictor.m) on your workstation without needing the ESP32 connected, run from the repository root:
+```bash
+clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
+  hardware/esp32_apogee_fsw/airbrake_gnc_core.cpp \
+  hardware/tests/test_esp32_gnc_parity.cpp \
+  -o /tmp/test_esp32_gnc_parity && /tmp/test_esp32_gnc_parity
+```
 
 ---
 
 ## 6. Path to Full Flight Hardware
 
-1. **Add a Barometer on the Same I2C Bus (`GPIO 21` / `GPIO 22`)**: Connect a BMP388 (`0x76/0x77`), LPS25HB (`0x5C/0x5D`), or MS5611 (`0x76/0x77`)—none conflict with the LSM6DS3TR-C (`0x6A`)—append `h_baro` to the serial packet, and restore `gnc.kf_r_baro = 0.12^2`.
-2. **Enable $\pm 16\,g$ Flight Range**: In [`esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino), swap `LSM6DS_ACCEL_RANGE_4_G` to `LSM6DS_ACCEL_RANGE_16_G` (note the simulated BMI088 is $\pm 24\,g$ in [`scripts/init_airbrake_params.m`](../scripts/init_airbrake_params.m); verify peak boost acceleration does not clip $\pm 16\,g$, or pair with a high-G accelerometer such as the ADXL343).
-3. **Port Autonomous C++ FSW to ESP32**: [`functions/flight_computer_gnc.m`](../functions/flight_computer_gnc.m) and [`functions/airbrake_apogee_predictor.m`](../functions/airbrake_apogee_predictor.m) use small fixed-size $3\times 3$ matrices and a 16-step scalar RK4 loop, which port directly to ESP32 C++ (`< 1\,\text{ms}` per $20\,\text{ms}$ control cycle) with `ledc` PWM output (`1000–2000\,\mu\text{s}`).
+1. **Wire a Barometer on I2C (`GPIO 21` / `GPIO 22`)**: Connect a BMP388 (`0x76/0x77`), LPS25HB (`0x5C/0x5D`), or MS5611 (`0x76/0x77`)—none conflict with LSM6DS3TR-C (`0x6A`)—implement `readBarometerAltitudeM()` in [`esp32_apogee_fsw/esp32_apogee_fsw.ino`](esp32_apogee_fsw/esp32_apogee_fsw.ino), and set `HAS_BAROMETER = true` (which keeps `kf_r_baro = 0.12^2`).
+2. **Switch to Flight Mode (`BENCH_MODE = false`)**: Enables $\pm 16\,g$ full-scale range and loads the full FAU TAC $5000\,\text{m}$ apogee parameters automatically *(verify peak rocket acceleration stays within the LSM6DS3TR-C's $\pm 16\,g$ limit or fuse a high-G accelerometer such as the ADXL343)*.
+3. **Note on IMU-Only Bench Mode**: When `HAS_BAROMETER = false`, `kf_r_baro` is set to `1e12` so pure IMU integration works over short $1\text{–}5\,\text{s}$ vertical bench motion; keep the board upright because uncompensated tilt $\theta$ creates an apparent gravity residual $g(\cos\theta - 1)$.

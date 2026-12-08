@@ -56,12 +56,19 @@ fau-tac-active-airbrake-design-comparisons/
 │   ├── build_simulink_model.m                   # Programmatic Simulink model builder & parameter synchronizer
 │   ├── set_airbrake_design.m                    # Helper to query or switch Design 1 vs Design 2 in Simulink
 │   ├── run_airbrake_comparison.m                # 5-scenario batch comparison runner & 6-figure plot generator
+│   ├── run_esp32_telemetry_monitor.m            # Live telemetry visualizer & PNG exporter for standalone ESP32 FSW
 │   ├── run_live_hil_apogee_test.m               # Live ESP32 + LSM6DS3TR-C USB-serial HIL apogee test runner
 │   └── test_active_airbrake_suite.m             # Automated 5-stage unit & integration verification test suite
 ├── hardware/
-│   ├── README.md                                # Wiring, Arduino IDE setup & HIL test procedure
-│   └── esp32_lsm6ds3trc_telemetry/
-│       └── esp32_lsm6ds3trc_telemetry.ino       # NodeMCU-32S 50 Hz IMU streamer for Adafruit 4503 (LSM6DS3TR-C)
+│   ├── README.md                                # Wiring, Arduino IDE setup, standalone FSW & HIL instructions
+│   ├── esp32_apogee_fsw/
+│   │   ├── esp32_apogee_fsw.ino                 # Standalone NodeMCU-32S 50 Hz FSW, apogee detector & 16-bit PWM
+│   │   ├── airbrake_gnc_core.h                  # Portable C++17 KF, RK4 predictor & drag-inversion GNC header
+│   │   └── airbrake_gnc_core.cpp                # Portable C++17 GNC implementation matching flight_computer_gnc.m
+│   ├── esp32_lsm6ds3trc_telemetry/
+│   │   └── esp32_lsm6ds3trc_telemetry.ino       # Raw 50 Hz IMU streamer for MATLAB-hosted HIL mode
+│   └── tests/
+│       └── test_esp32_gnc_parity.cpp            # Host C++17 parity test replaying bench & full-flight traces
 ├── functions/
 │   ├── rocket_6dof_simulator.m                  # Core 3D 6-DOF RK4 rigid-body flight dynamics & FSW loop engine
 │   ├── airbrake_aerodynamics_6dof.m             # 3D aerodynamics, ISA 1976 atmosphere, Mach drag & flap loads
@@ -121,13 +128,19 @@ All vehicle geometry, propulsion lookup tables, airbrake mechanism dimensions, C
   5. End-to-end Simulink model execution (`Rocket_Active_Airbrake_6DOF.slx`) for both Design 1 and Design 2 ($< 1.0\,\text{m}$ error).
 - **[`scripts/run_live_hil_apogee_test.m`](scripts/run_live_hil_apogee_test.m)**:
   Live Hardware-in-the-Loop (HIL) USB-serial test runner connecting a **NodeMCU-32S (ESP32S v1.1)** and **Adafruit 4503 (LSM6DS3TR-C)** IMU directly to [`functions/flight_computer_gnc.m`](functions/flight_computer_gnc.m) at $50\,\text{Hz}$. Performs stationary desk bias calibration, temporarily sets `gnc.kf_r_baro = 1e12` for IMU-only operation, applies configurable bench-scale thresholds (`BENCH_MODE = true`), plots live axial acceleration, KF vertical velocity, and RK4 predicted apogee, illuminates the ESP32 onboard LED (`GPIO 2`), exports the annotated figure to [`results/`](results/) (`live_hil_apogee_*.png`), and automatically stops acquisition upon apogee detection (`STOP_ON_APOGEE = true`) while logging CSV telemetry.
+- **[`scripts/run_esp32_telemetry_monitor.m`](scripts/run_esp32_telemetry_monitor.m)**:
+  Companion USB-serial telemetry visualizer and exporter for the **standalone on-board ESP32 firmware** ([`hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino`](hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino)). Plots 4 live light-themed channels streamed from the NodeMCU-32S (`a_x`, `v_z`, `h_est` & `h_pred`, and `u_cmd` / `flight_mode`), exports `results/esp32_apogee_*.png` and `results/esp32_telemetry_log_*.csv`, and stops cleanly once the ESP32 confirms apogee (`mode == 4`).
 
-### 3. Hardware-in-the-Loop Firmware & Docs (`hardware/`)
+### 3. Embedded ESP32 Flight Software & Hardware Docs (`hardware/`)
 
+- **[`hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino`](hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino)** & **[`airbrake_gnc_core.h`](hardware/esp32_apogee_fsw/airbrake_gnc_core.h) / [`airbrake_gnc_core.cpp`](hardware/esp32_apogee_fsw/airbrake_gnc_core.cpp)**:
+  Standalone NodeMCU-32S firmware running the complete $50\,\text{Hz}$ GNC stack natively on-board (1.5 s stationary calibration, 3-state Joseph-stabilized KF, 500 Hz sub-stepped actuator observer, 16-step RK4 apogee predictor + Illinois drag inversion, 16-bit `GPIO 18` PWM output, `GPIO 2` apogee LED, and `FSW,...`/`EVT,...` USB-serial telemetry).
+- **[`hardware/tests/test_esp32_gnc_parity.cpp`](hardware/tests/test_esp32_gnc_parity.cpp)**:
+  Host C++17 numerical parity test suite verifying [`hardware/esp32_apogee_fsw/airbrake_gnc_core.cpp`](hardware/esp32_apogee_fsw/airbrake_gnc_core.cpp) against MATLAB unit predictions, recorded bench CSV runs, and full-scale $5000\,\text{m}$ flights.
 - **[`hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino)**:
   Arduino firmware for the NodeMCU-32S reading the Adafruit 4503 (`LSM6DS3TR-C`) over $400\,\text{kHz}$ I2C (`GPIO 21`/`22`, address `0x6A`) with bus-health pinging and streaming $50\,\text{Hz}$ SI telemetry (`IMU,t_s,ax,ay,az,gx,gy,gz,ok`) to [`scripts/run_live_hil_apogee_test.m`](scripts/run_live_hil_apogee_test.m).
 - **[`hardware/README.md`](hardware/README.md)**:
-  Step-by-step wiring diagram, Arduino IDE / `Adafruit LSM6DS` library setup, flashing instructions, and bench apogee test walkthrough.
+  Step-by-step wiring diagram (`GPIO 21/22` I2C + `GPIO 18` PWM), Arduino IDE / `Adafruit LSM6DS` library setup, LED status codes, standalone ESP32 vs. HIL usage, and host C++ parity verification commands.
 
 ### 4. Core Physics, Avionics & GNC Functions (`functions/`)
 
@@ -195,13 +208,19 @@ test_active_airbrake_suite;
 ```
 Runs all 5 automated verification checks (parameters, RK4 predictor & drag inversion, Design 1 6-DOF, Design 2 multi-speed 6-DOF, and Simulink Design 1 & 2 closed-loop accuracy).
 
-### 4. Run Live Hardware-in-the-Loop (HIL) IMU Apogee Test
-Flash [`hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino) to a **NodeMCU-32S** wired to an **Adafruit 4503 (LSM6DS3TR-C)** (see [`hardware/README.md`](hardware/README.md)), close Arduino Serial Monitor, then run in MATLAB:
+### 4. Standalone On-Board Apogee Detection on NodeMCU-32S
+Flash [`hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino`](hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino) to a **NodeMCU-32S** wired to an **Adafruit 4503 (LSM6DS3TR-C)** (see [`hardware/README.md`](hardware/README.md)). Keep it flat and stationary for 1.5 s while the LED blinks during calibration, then lift upward and stop—the ESP32 executes the full 50 Hz GNC stack on-board and turns `GPIO 2` LED **SOLID ON** at apogee. Close Arduino Serial Monitor to view and auto-export live ESP32 plots in MATLAB:
+```matlab
+run('scripts/run_esp32_telemetry_monitor.m');
+```
+
+### 5. Run Live MATLAB-Hosted HIL IMU Apogee Test
+Flash [`hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino) to the **NodeMCU-32S**, close Arduino Serial Monitor, then run in MATLAB:
 ```matlab
 addpath('scripts'); addpath('functions');
 run_live_hil_apogee_test;
 ```
-After the 1.5 s stationary calibration, lifting the board upward and stopping triggers the `IDLE -> BOOST -> BURNOUT_GUARD -> ACTIVE_BRAKE -> RETRACT (APOGEE)` transitions in real time, saves the annotated apogee figure (`results/live_hil_apogee_*.png`) and CSV log, and automatically stops acquisition while leaving the figure open.
+After the 1.5 s stationary calibration, lifting the board upward and stopping triggers the `IDLE -> BOOST -> BURNOUT_GUARD -> ACTIVE_BRAKE -> RETRACT (APOGEE)` transitions in real time inside MATLAB, saves `results/live_hil_apogee_*.png` and CSV telemetry, and stops acquisition while leaving the figure open.
 
 ---
 
