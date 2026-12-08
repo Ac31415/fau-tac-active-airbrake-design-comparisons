@@ -32,47 +32,57 @@ catch ME
     fprintf(' [FAIL] Test 1: Parameter Initialization (%s)\n', ME.message);
 end
 
-%% Test 2: Apogee Predictor Convergence
+%% Test 2: Apogee Predictor Convergence & Drag Inversion
 try
-    % Test closed-form predictor at h = 1500m, vz = 180 m/s
-    h_test = 1500; vz_test = 180; m_test = 8.2; rho_test = 1.05;
-    [h_pred, h_clean, h_full] = airbrake_apogee_predictor(h_test, vz_test, m_test, rho_test, rocket, airbrakes, 'design1_hinged', 0.5);
+    % Test 16-step RK4 predictor & secant drag-inversion solver at h = 1500m, vz = 250 m/s
+    h_test = 1500; vz_test = 250; m_test = rocket.m_dry; rho_test = 1.05;
+    [~, h_clean, h_full] = airbrake_apogee_predictor(h_test, vz_test, m_test, rho_test, rocket, airbrakes, 'design2_sliding', 0.5);
+    h_mid_tgt = 0.5 * (h_clean + h_full);
+    [h_pred, ~, ~, w_ff] = airbrake_apogee_predictor(h_test, vz_test, m_test, rho_test, rocket, airbrakes, 'design2_sliding', 0.5, h_mid_tgt, gnc.min_control_vel_z);
+    [h_inv_chk, ~, ~] = airbrake_apogee_predictor(h_test, vz_test, m_test, rho_test, rocket, airbrakes, 'design2_sliding', w_ff, h_mid_tgt, gnc.min_control_vel_z);
     assert(h_clean > h_pred && h_pred > h_full, 'Predictor drag ordering violated');
-    test_results(end+1) = struct('name', 'Apogee Predictor', 'passed', true, ...
-        'details', sprintf('Clean: %.1f m, Mid: %.1f m, Full: %.1f m', h_clean, h_pred, h_full));
-    fprintf(' [PASS] Test 2: Apogee Predictor Consistency\n');
+    assert(abs(h_inv_chk - h_mid_tgt) < 1e-2, sprintf('Drag inversion error: %.4f m', abs(h_inv_chk - h_mid_tgt)));
+    test_results(end+1) = struct('name', 'Apogee Predictor & Inversion', 'passed', true, ...
+        'details', sprintf('Clean: %.1f m, Full: %.1f m, InvErr: %.4f m', h_clean, h_full, abs(h_inv_chk - h_mid_tgt)));
+    fprintf(' [PASS] Test 2: Apogee Predictor & Drag-Inversion Consistency\n');
 catch ME
-    test_results(end+1) = struct('name', 'Apogee Predictor', 'passed', false, 'details', ME.message);
-    fprintf(' [FAIL] Test 2: Apogee Predictor Consistency (%s)\n', ME.message);
+    test_results(end+1) = struct('name', 'Apogee Predictor & Inversion', 'passed', false, 'details', ME.message);
+    fprintf(' [FAIL] Test 2: Apogee Predictor & Drag-Inversion Consistency (%s)\n', ME.message);
 end
 
-%% Test 3: Standalone 6-DOF Simulator (Design 1 - Hinged Flap)
+%% Test 3: Standalone 6-DOF Simulator (Design 1 - Hinged Flap, < 1.0 m Error)
 try
     sim_d1 = rocket_6dof_simulator('design1_hinged', true);
     err_d1 = abs(sim_d1.h_apogee - sim_d1.target_apogee);
-    assert(err_d1 < 50.0, sprintf('Apogee error too large: %.1f m', err_d1));
+    assert(err_d1 < 1.0, sprintf('Design 1 apogee error exceeds 1.0 m: %.3f m', err_d1));
     test_results(end+1) = struct('name', '6-DOF Engine (Design 1)', 'passed', true, ...
-        'details', sprintf('Apogee: %.1f m (Error: %+.1f m)', sim_d1.h_apogee, sim_d1.apogee_error));
-    fprintf(' [PASS] Test 3: 6-DOF Engine Design 1 (Hinged Flaps)\n');
+        'details', sprintf('Apogee: %.2f m (Error: %+.3f m < 1.0 m)', sim_d1.h_apogee, sim_d1.apogee_error));
+    fprintf(' [PASS] Test 3: 6-DOF Engine Design 1 (Hinged Flaps, < 1.0 m Error)\n');
 catch ME
     test_results(end+1) = struct('name', '6-DOF Engine (Design 1)', 'passed', false, 'details', ME.message);
     fprintf(' [FAIL] Test 3: 6-DOF Engine Design 1 (%s)\n', ME.message);
 end
 
-%% Test 4: Standalone 6-DOF Simulator (Design 2 - Sliding Flap)
+%% Test 4: Standalone 6-DOF Simulator (Design 2 - Nominal/Fast/Slow Sliding Flaps, < 1.0 m Error)
 try
-    sim_d2 = rocket_6dof_simulator('design2_sliding', true, 0.032);
-    err_d2 = abs(sim_d2.h_apogee - sim_d2.target_apogee);
-    assert(err_d2 < 50.0, sprintf('Apogee error too large: %.1f m', err_d2));
-    test_results(end+1) = struct('name', '6-DOF Engine (Design 2)', 'passed', true, ...
-        'details', sprintf('Apogee: %.1f m (Error: %+.1f m)', sim_d2.h_apogee, sim_d2.apogee_error));
-    fprintf(' [PASS] Test 4: 6-DOF Engine Design 2 (Sliding Flaps)\n');
+    sim_d2_nom  = rocket_6dof_simulator('design2_sliding', true, 0.032);
+    sim_d2_fast = rocket_6dof_simulator('design2_sliding', true, 0.045);
+    sim_d2_slow = rocket_6dof_simulator('design2_sliding', true, 0.016);
+    err_nom  = abs(sim_d2_nom.apogee_error);
+    err_fast = abs(sim_d2_fast.apogee_error);
+    err_slow = abs(sim_d2_slow.apogee_error);
+    assert(err_nom < 1.0 && err_fast < 1.0 && err_slow < 1.0, ...
+        sprintf('Design 2 apogee error exceeds 1.0 m (Nom: %.3f, Fast: %.3f, Slow: %.3f m)', err_nom, err_fast, err_slow));
+    test_results(end+1) = struct('name', '6-DOF Engine (Design 2 All)', 'passed', true, ...
+        'details', sprintf('32mm/s:%+.2fm, 45mm/s:%+.2fm, 16mm/s:%+.2fm', ...
+        sim_d2_nom.apogee_error, sim_d2_fast.apogee_error, sim_d2_slow.apogee_error));
+    fprintf(' [PASS] Test 4: 6-DOF Engine Design 2 (32, 45, 16 mm/s, All < 1.0 m Error)\n');
 catch ME
-    test_results(end+1) = struct('name', '6-DOF Engine (Design 2)', 'passed', false, 'details', ME.message);
+    test_results(end+1) = struct('name', '6-DOF Engine (Design 2 All)', 'passed', false, 'details', ME.message);
     fprintf(' [FAIL] Test 4: 6-DOF Engine Design 2 (%s)\n', ME.message);
 end
 
-%% Test 5: Simulink Model Simulation (Design 1 & Design 2)
+%% Test 5: Simulink Model Simulation (Design 1 & Design 2, < 1.0 m Error)
 try
     model_name = 'Rocket_Active_Airbrake_6DOF';
     if ~bdIsLoaded(model_name)
@@ -84,20 +94,25 @@ try
     sim_out1 = sim(model_name);
     alt_out1 = sim_out1.yout{1}.Values.Data;
     max_alt1 = max(alt_out1);
+    err_slx1 = max_alt1 - gnc.target_apogee;
     
     % Test Design 2
     set_param([model_name, '/Design_Mode_Select'], 'Value', '2');
     sim_out2 = sim(model_name);
     alt_out2 = sim_out2.yout{1}.Values.Data;
     max_alt2 = max(alt_out2);
+    err_slx2 = max_alt2 - gnc.target_apogee;
     
-    % Reset to default Design 1
-    set_param([model_name, '/Design_Mode_Select'], 'Value', '1');
+    % Reset to masked selector expression
+    set_param([model_name, '/Design_Mode_Select'], 'Value', 'val_internal');
     save_system(model_name);
     
+    assert(abs(err_slx1) < 1.0 && abs(err_slx2) < 1.0, ...
+        sprintf('Simulink apogee error exceeds 1.0 m (D1: %+.3f m, D2: %+.3f m)', err_slx1, err_slx2));
+    
     test_results(end+1) = struct('name', 'Simulink Model Execution', 'passed', true, ...
-        'details', sprintf('D1 Apogee: %.1f m, D2 Apogee: %.1f m', max_alt1, max_alt2));
-    fprintf(' [PASS] Test 5: Simulink Model Execution (Both Designs)\n');
+        'details', sprintf('D1: %.2f m (%+.3f m), D2: %.2f m (%+.3f m)', max_alt1, err_slx1, max_alt2, err_slx2));
+    fprintf(' [PASS] Test 5: Simulink Model Execution (Both Designs < 1.0 m Error)\n');
 catch ME
     test_results(end+1) = struct('name', 'Simulink Model Execution', 'passed', false, 'details', ME.message);
     fprintf(' [FAIL] Test 5: Simulink Model Execution (%s)\n', ME.message);

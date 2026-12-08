@@ -22,8 +22,22 @@ function [F_aero_b, M_aero_b, aero_diag] = airbrake_aerodynamics_6dof(V_b, omega
 %   aero_diag   - Diagnostic struct containing CD, dynamic pressure,
 %                 actuator torque / rail friction forces, angles of attack.
 
-% 1. Atmospheric conditions
-[T_air, a_sound, P_air, rho_air] = atmosisa(max(0, h));
+% 1. Atmospheric conditions (US Standard Atmosphere 1976 inline model)
+h_c = max(0.0, min(47000.0, h));
+g0_isa = 9.80665;
+R_isa  = 287.0531;
+if h_c <= 11000.0
+    T_air = 288.15 - 0.0065 * h_c;
+    P_air = 101325.0 * (T_air / 288.15)^(g0_isa / (R_isa * 0.0065));
+elseif h_c <= 20000.0
+    T_air = 216.65;
+    P_air = 22632.06 * exp(-g0_isa * (h_c - 11000.0) / (R_isa * 216.65));
+else
+    T_air = 216.65 + 0.001 * (h_c - 20000.0);
+    P_air = 5474.889 * (T_air / 216.65)^(-g0_isa / (R_isa * 0.001));
+end
+rho_air = P_air / (R_isa * T_air);
+a_sound = sqrt(1.4 * R_isa * T_air);
 
 % 2. Relative airspeed in body frame
 V_rel_b = V_b - V_wind_b;

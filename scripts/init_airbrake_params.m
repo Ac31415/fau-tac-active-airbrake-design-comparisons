@@ -226,34 +226,34 @@ electronics.battery.R_internal= 0.045;     % Internal resistance (Ohms) = 45 mOh
 
 %% 5. Guidance, Navigation, and Control (GNC) / PID Controller Parameters
 gnc = struct();
-gnc.target_apogee = 10000.0;   % Target apogee MSL (m)
+gnc.target_apogee = 5000.0;   % Target apogee MSL (m)
+gnc.altitude_pad  = sim_params.altitude_pad; % Configured pad elevation MSL for baro tare (m)
 
 % Flight State Machine Thresholds
 gnc.burnout_acc_thresh = -5.0; % Acceleration drop (m/s^2) indicating motor burnout
 gnc.burnout_time_min   = 2.80; % Minimum time before burnout detection is armed (s)
-gnc.guard_delay_s      = 0.30; % Coast stabilization wait time after burnout (s)
-gnc.min_control_vel_z  = 18.0; % Minimum vertical velocity to keep brakes active (m/s)
+gnc.guard_delay_s      = 0.20; % Coast stabilization wait time after burnout (s)
+gnc.min_control_vel_z  = 6.0;  % Minimum vertical velocity to keep brakes active (m/s)
 gnc.apogee_detect_vel  = 2.0;  % Vertical velocity threshold to trigger apogee retraction (m/s)
 
-% Discrete Sensor Fusion (Kalman Filter for Altitude and Vertical Velocity)
-gnc.kf_q_acc  = 2.5;          % Process noise variance on vertical acceleration (m/s^2)^2
+% Discrete Sensor Fusion (3-State Bias-Estimating Kalman Filter)
+gnc.kf_q_acc  = 2.5;          % Boost process noise variance on vertical acceleration (m/s^2)^2
 gnc.kf_r_baro = 0.12^2;       % Measurement noise variance from BMP388 (m^2)
 
 % Apogee Predictor Configuration
-gnc.predictor_method = 'analytic_closed_form'; % Fast closed-form with density stratification
+gnc.predictor_method = 'rk4_mach_stratified'; % 16-step RK4 in vz with Mach + ISA + drag inversion
 
-% PID Controller Gains for Apogee Regulation
-% The control error is defined as: e = h_predicted_at_current_drag - h_target
-% When e > 0, the rocket is predicted to overshoot -> command more airbrake drag!
+% Gain-Scheduled PID Trim Gains around Exact Drag-Inversion Feedforward w_ff
+% The control error is defined at observed physical flap position: e = h_pred(u_act) - h_target
 gnc.pid = struct();
-gnc.pid.Kp          = 0.0035;  % Proportional gain (1/m)
-gnc.pid.Ki          = 0.0012;  % Integral gain (1/(m*s))
-gnc.pid.Kd          = 0.0008;  % Derivative gain (s/m)
-gnc.pid.N_filter    = 25.0;    % Derivative low-pass filter coefficient
-gnc.pid.antiwindup  = 'clamping'; % Anti-windup method
-gnc.pid.out_min     = 0.0;     % Min brake command (0 = fully retracted)
-gnc.pid.out_max     = 1.0;     % Max brake command (1 = fully deployed)
-gnc.pid.slew_rate_lim = 3.0;   % Max deployment rate change per second (1/s)
+gnc.pid.Kp          = 0.0006;  % Base proportional trim gain (1/m, normalized at 200 m span)
+gnc.pid.Ki          = 0.00015; % Base integral trim gain (1/(m*s))
+gnc.pid.Kd          = 0.0000;  % Derivative disabled on algebraic h_pred(u) to prevent actuator fighting
+gnc.pid.N_filter    = 15.0;    % Derivative low-pass filter cutoff (rad/s)
+gnc.pid.antiwindup  = 'actuator_tracking_clamping'; % Conditional anti-windup
+gnc.pid.out_min     = 0.0;     % Min normalized drag command (0 = fully retracted)
+gnc.pid.out_max     = 1.0;     % Max normalized drag command (1 = fully deployed)
+gnc.pid.slew_rate_lim = 5.0;   % Max actuator command rate change per second (1/s)
 
 fprintf('==> Simulation parameters loaded successfully!\n');
 fprintf('    Target Apogee: %.1f m (%.0f ft)\n', gnc.target_apogee, gnc.target_apogee*3.28084);
