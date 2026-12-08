@@ -42,8 +42,9 @@ run_stamp = string(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
 [log_fid, csv_path] = open_telemetry_csv(SAVE_CSV_LOG, repo_root, run_stamp);
 cleanupObj = onCleanup(@() monitor_cleanup(sp, log_fid, csv_path));
 
+waiting_for_calib = should_flag(SEND_RESET_ON_START);
 flush(sp);
-if should_flag(SEND_RESET_ON_START)
+if waiting_for_calib
     writeline(sp, "R");
     fprintf("Sent 'R' to ESP32: keep IMU stationary for 1.5 s on-board calibration...\n");
 else
@@ -108,6 +109,13 @@ while ishandle(fig)
             'ESP32 reported %s. Check 3V3/GND/SDA(21)/SCL(22) wiring.', raw_line);
     elseif startsWith(raw_line, "EVT,")
         fprintf("[ESP32] %s\n", raw_line);
+        if startsWith(raw_line, "EVT,CALIB_DONE")
+            waiting_for_calib = false;
+        end
+        continue;
+    end
+
+    if waiting_for_calib
         continue;
     end
 

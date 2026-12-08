@@ -1,2 +1,0 @@
-t_plot_s,t_esp_s,t_flight_s,ax_mps2,ay_mps2,az_mps2,gx_rps,gy_rps,gz_rps,flight_mode,h_est_m,vz_est_mps,h_pred_m,u_cmd,pwm_us,exec_us,i2c_ok
-0.0000,58.6747,16.2800,6.74318,-3.69851,3.91491,-0.05498,-0.10629,0.05498,4,-157.9080,-33.3948,3.3133,0.0000,1000.0,316,1

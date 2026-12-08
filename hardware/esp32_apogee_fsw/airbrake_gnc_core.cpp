@@ -15,6 +15,20 @@ inline double clampVal(double x, double lo, double hi) {
     return std::max(lo, std::min(hi, x));
 }
 
+inline double fastTropospherePower(double x) {
+    // Evaluates x^5.255877 = x^5 * exp(0.255877 * ln(x)) in pure double multiplications,
+    // avoiding slow software std::pow() inside ESP32 RK4 loops (< 2.1e-10 relative error).
+    const double w    = (x - 1.0) / (x + 1.0);
+    const double w2   = w * w;
+    const double ln_x = 2.0 * w * (1.0 + w2 * ((1.0 / 3.0) + w2 * ((1.0 / 5.0)
+                          + w2 * ((1.0 / 7.0) + w2 * (1.0 / 9.0)))));
+    const double e     = 0.255877 * ln_x;
+    const double exp_e = 1.0 + e * (1.0 + e * (0.5 + e * ((1.0 / 6.0)
+                         + e * ((1.0 / 24.0) + e * (1.0 / 120.0)))));
+    const double x2    = x * x;
+    return (x2 * x2 * x) * exp_e;
+}
+
 double computeDeltaCd(
     double u,
     AirbrakeDesign design_type,
@@ -178,7 +192,7 @@ void isaAtmosFast(double h, double& a_sound, double& rho) {
     double P = 0.0;
     if (h_c <= 11000.0) {
         T = 288.15 - 0.0065 * h_c;
-        P = 101325.0 * std::pow(T / 288.15, 5.255877);
+        P = 101325.0 * fastTropospherePower(T / 288.15);
     } else if (h_c <= 20000.0) {
         T = 216.65;
         P = 22632.06 * std::exp(-kGravity * (h_c - 11000.0) / (287.0531 * 216.65));
@@ -197,7 +211,7 @@ double isaDensityFast(double h) {
     double P = 0.0;
     if (h_c <= 11000.0) {
         T = 288.15 - 0.0065 * h_c;
-        P = 101325.0 * std::pow(T / 288.15, kGravity / (R_isa * 0.0065));
+        P = 101325.0 * fastTropospherePower(T / 288.15);
     } else if (h_c <= 20000.0) {
         T = 216.65;
         P = 22632.06 * std::exp(-kGravity * (h_c - 11000.0) / (R_isa * 216.65));
@@ -206,6 +220,25 @@ double isaDensityFast(double h) {
         P = 5474.889 * std::pow(T / 216.65, -kGravity / (R_isa * 0.001));
     }
     return P / (R_isa * T);
+}
+
+double predictApogeeCleanRk4(
+    double h_curr,
+    double vz_curr,
+    double m_curr,
+    double rho_curr,
+    const RocketParams& rocket,
+    double vz_retract)
+{
+    if (vz_curr <= 0.05) {
+        const double v_pos = std::max(0.0, vz_curr);
+        return h_curr + (v_pos * v_pos) / (2.0 * kGravity);
+    }
+    double a_isa_0   = 0.0;
+    double rho_isa_0 = 0.0;
+    isaAtmosFast(h_curr, a_isa_0, rho_isa_0);
+    const double rho_scale = (rho_curr > 0.0) ? (rho_curr / std::max(1e-6, rho_isa_0)) : 1.0;
+    return integrateCoastRk4(h_curr, vz_curr, m_curr, rho_scale, rocket, 0.0, vz_retract);
 }
 
 ApogeePrediction predictApogeeAndDragInversion(
@@ -585,6 +618,7 @@ FswOutput stepFlightComputerGnc(
             if (t > 0.02 && (ax_meas > 13.0 || vz_est > 5.0)) {
                 fsw_state.flight_mode = MODE_BOOST;
             }
+            fsw_state.h_pred_filtered = h_est;
             u_cmd = 0.0;
             break;
 
@@ -594,20 +628,28 @@ FswOutput stepFlightComputerGnc(
                 fsw_state.flight_mode = MODE_BURNOUT_GUARD;
                 fsw_state.t_burnout   = t;
             }
+            fsw_state.h_pred_filtered = predictApogeeCleanRk4(
+                h_est, vz_est, rocket.m_dry, rho_est, rocket, gnc.min_control_vel_z);
             u_cmd = 0.0;
             break;
         }
 
         case MODE_BURNOUT_GUARD:
-            if ((t - fsw_state.t_burnout) >= gnc.guard_delay_s) {
+            if ((t - fsw_state.t_burnout) >= (gnc.guard_delay_s - 1e-9)) {
                 fsw_state.flight_mode       = MODE_ACTIVE_BRAKE;
                 fsw_state.brake_initialized = false;
             }
+            fsw_state.h_pred_filtered = predictApogeeCleanRk4(
+                h_est, vz_est, rocket.m_dry, rho_est, rocket, gnc.min_control_vel_z);
             u_cmd = 0.0;
             break;
 
         case MODE_ACTIVE_BRAKE:
             if (vz_est <= gnc.min_control_vel_z || vz_est <= gnc.apogee_detect_vel) {
+                if (!fsw_state.brake_initialized) {
+                    fsw_state.h_pred_filtered = predictApogeeCleanRk4(
+                        h_est, vz_est, rocket.m_dry, rho_est, rocket, gnc.min_control_vel_z);
+                }
                 fsw_state.flight_mode = MODE_RETRACT;
                 u_cmd                 = 0.0;
                 fsw_state.u_prev      = 0.0;

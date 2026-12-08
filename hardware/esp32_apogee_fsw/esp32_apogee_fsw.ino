@@ -10,7 +10,7 @@
  *   - Sub-stepped (500 Hz) physical actuator state observer
  *   - 5-mode flight state machine (IDLE -> BOOST -> BURNOUT_GUARD -> ACTIVE_BRAKE -> RETRACT)
  *   - 16-step RK4 velocity-domain apogee predictor + Illinois drag inversion (w_ff)
- *   - Gain-scheduled PI trim + cubic input linearization + 50 Hz 16-bit actuator PWM
+ *   - Gain-scheduled PI trim + cubic input linearization + 50 Hz 14-bit actuator PWM
  *   - On-board apogee detection illuminating NodeMCU-32S GPIO 2 LED SOLID ON
  *
  * Wiring (I2C, 3.3V logic):
@@ -33,9 +33,11 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <driver/ledc.h>
 #include <Adafruit_LSM6DS3TRC.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 
@@ -59,12 +61,13 @@ static constexpr uint8_t  IMU_I2C_ADDR  = 0x6A;   // 0x6A default (AD0 open); 0x
 static constexpr int      I2C_SDA_PIN   = 21;
 static constexpr int      I2C_SCL_PIN   = 22;
 static constexpr int      LED_PIN       = 2;      // NodeMCU-32S onboard LED
-static constexpr int      PWM_PIN       = 18;     // Airbrake actuator PWM GPIO
-static constexpr uint32_t PWM_FREQ_HZ   = 50;     // 50 Hz standard servo / linear actuator period (20000 us)
-static constexpr uint8_t  PWM_RES_BITS  = 16;     // 16-bit duty resolution (0..65535)
-#if !(defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3))
-static constexpr uint8_t  PWM_LEDC_CHAN = 0;      // LEDC channel for ESP32 Arduino Core 2.x
-#endif
+static constexpr int      PWM_PIN        = 18;     // Airbrake actuator PWM GPIO
+static constexpr ledc_mode_t      PWM_SPEED_MODE = LEDC_LOW_SPEED_MODE;
+static constexpr ledc_timer_t     PWM_TIMER      = LEDC_TIMER_0;
+static constexpr ledc_channel_t   PWM_CHANNEL    = LEDC_CHANNEL_0;
+static constexpr ledc_timer_bit_t PWM_RES_BITS   = LEDC_TIMER_14_BIT;
+static constexpr uint32_t         PWM_MAX_DUTY   = 16383;  // (1 << 14) - 1
+static constexpr uint32_t         PWM_FREQ_HZ    = 50;     // 50 Hz servo / linear actuator period (20000 us)
 
 static constexpr uint32_t BAUD_RATE     = 115200;
 static constexpr uint32_t PERIOD_US     = 20000;  // 50 Hz FSW cadence (matches kDtFsw = 0.020 s)
@@ -90,6 +93,7 @@ bool     apogee_announced = false;
 uint8_t  prev_mode        = 255;
 double   t_flight         = 0.04; // Hold at 0.04 s (>0.02 s arm, <t_bo_arm) until MODE_BOOST
 uint32_t next_tick_us     = 0;
+uint32_t last_pwm_duty    = UINT32_MAX;
 
 // ============================================================================
 // 4. Hardware Helpers
@@ -116,12 +120,25 @@ void setupActuatorPwm() {
   if (!ENABLE_PWM_OUTPUT) {
     return;
   }
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
-  ledcAttach(PWM_PIN, PWM_FREQ_HZ, PWM_RES_BITS);
-#else
-  ledcSetup(PWM_LEDC_CHAN, PWM_FREQ_HZ, PWM_RES_BITS);
-  ledcAttachPin(PWM_PIN, PWM_LEDC_CHAN);
-#endif
+  last_pwm_duty = UINT32_MAX;
+
+  ledc_timer_config_t timer_cfg = {};
+  timer_cfg.speed_mode      = PWM_SPEED_MODE;
+  timer_cfg.duty_resolution = PWM_RES_BITS;
+  timer_cfg.timer_num       = PWM_TIMER;
+  timer_cfg.freq_hz         = PWM_FREQ_HZ;
+  timer_cfg.clk_cfg         = LEDC_AUTO_CLK;
+  ledc_timer_config(&timer_cfg);
+
+  ledc_channel_config_t chan_cfg = {};
+  chan_cfg.gpio_num   = PWM_PIN;
+  chan_cfg.speed_mode = PWM_SPEED_MODE;
+  chan_cfg.channel    = PWM_CHANNEL;
+  chan_cfg.intr_type  = LEDC_INTR_DISABLE;
+  chan_cfg.timer_sel  = PWM_TIMER;
+  chan_cfg.duty       = 0;
+  chan_cfg.hpoint     = 0;
+  ledc_channel_config(&chan_cfg);
 }
 
 void writeActuatorPwmUs(double pwm_us) {
@@ -129,12 +146,14 @@ void writeActuatorPwmUs(double pwm_us) {
     return;
   }
   const double clamped_us = std::max(1000.0, std::min(2000.0, pwm_us));
-  const uint32_t duty = static_cast<uint32_t>(std::lround((clamped_us / 20000.0) * 65535.0));
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
-  ledcWrite(PWM_PIN, duty);
-#else
-  ledcWrite(PWM_LEDC_CHAN, duty);
-#endif
+  const uint32_t duty = static_cast<uint32_t>(
+      std::lround((clamped_us / 20000.0) * static_cast<double>(PWM_MAX_DUTY)));
+  if (duty == last_pwm_duty) {
+    return;
+  }
+  last_pwm_duty = duty;
+  ledc_set_duty(PWM_SPEED_MODE, PWM_CHANNEL, duty);
+  ledc_update_duty(PWM_SPEED_MODE, PWM_CHANNEL);
 }
 
 // Extension hook for integrating a barometric altimeter (BMP388 / LPS25HB / MS5611)
@@ -190,6 +209,7 @@ void setup() {
   setupActuatorPwm();
   writeActuatorPwmUs(1000.0);
 
+  Serial.setTxBufferSize(1024);
   Serial.begin(BAUD_RATE);
   delay(500);
 

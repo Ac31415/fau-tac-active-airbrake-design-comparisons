@@ -30,7 +30,7 @@ Connect **4 I2C jumper wires** ($< 15\,\text{cm}$ recommended for clean $400\,\t
 | **`GND`** | Adafruit 4503 **`GND`** | Common ground reference (also tie external servo/actuator BEC ground here if attached). |
 | **`GPIO 21`** (`IO21` / `SDA`) | Adafruit 4503 **`SDA`** | Default ESP32 hardware I2C data line. |
 | **`GPIO 22`** (`IO22` / `SCL`) | Adafruit 4503 **`SCL`** | Default ESP32 hardware I2C clock line. |
-| **`GPIO 18`** (`IO18`) | Airbrake Servo / L16-R **PWM** *(Optional, Mode 1)* | $50\,\text{Hz}$, 16-bit $1000\text{–}2000\,\mu\text{s}$ control pulse (power servo from external $7.4\,\text{V}$ BEC, **never** from ESP32 `3V3`). |
+| **`GPIO 18`** (`IO18`) | Airbrake Servo / L16-R **PWM** *(Optional, Mode 1)* | $50\,\text{Hz}$, 14-bit $1000\text{–}2000\,\mu\text{s}$ control pulse (power servo from external $7.4\,\text{V}$ BEC, **never** from ESP32 `3V3`). |
 
 - Leave the `AD0` jumper on the back of the Adafruit 4503 open so the I2C address stays at **`0x6A`**.
 - **Axis Alignment**: If the breakout lies **flat face-up** (`+Z` pointing up), keep `FLAT_BOARD_Z_UP = true` in [`esp32_apogee_fsw/esp32_apogee_fsw.ino`](esp32_apogee_fsw/esp32_apogee_fsw.ino) (or [`scripts/run_live_hil_apogee_test.m`](../scripts/run_live_hil_apogee_test.m)) to map board `+Z` to rocket nose-up `+X` (`acc_b[0]`). Set `FLAT_BOARD_Z_UP = false` if mounted vertically with silkscreen `+X` pointing up.

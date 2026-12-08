@@ -62,7 +62,7 @@ fau-tac-active-airbrake-design-comparisons/
 ├── hardware/
 │   ├── README.md                                # Wiring, Arduino IDE setup, standalone FSW & HIL instructions
 │   ├── esp32_apogee_fsw/
-│   │   ├── esp32_apogee_fsw.ino                 # Standalone NodeMCU-32S 50 Hz FSW, apogee detector & 16-bit PWM
+│   │   ├── esp32_apogee_fsw.ino                 # Standalone NodeMCU-32S 50 Hz FSW, apogee detector & 14-bit PWM
 │   │   ├── airbrake_gnc_core.h                  # Portable C++17 KF, RK4 predictor & drag-inversion GNC header
 │   │   └── airbrake_gnc_core.cpp                # Portable C++17 GNC implementation matching flight_computer_gnc.m
 │   ├── esp32_lsm6ds3trc_telemetry/
@@ -134,7 +134,7 @@ All vehicle geometry, propulsion lookup tables, airbrake mechanism dimensions, C
 ### 3. Embedded ESP32 Flight Software & Hardware Docs (`hardware/`)
 
 - **[`hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino`](hardware/esp32_apogee_fsw/esp32_apogee_fsw.ino)** & **[`airbrake_gnc_core.h`](hardware/esp32_apogee_fsw/airbrake_gnc_core.h) / [`airbrake_gnc_core.cpp`](hardware/esp32_apogee_fsw/airbrake_gnc_core.cpp)**:
-  Standalone NodeMCU-32S firmware running the complete $50\,\text{Hz}$ GNC stack natively on-board (1.5 s stationary calibration, 3-state Joseph-stabilized KF, 500 Hz sub-stepped actuator observer, 16-step RK4 apogee predictor + Illinois drag inversion, 16-bit `GPIO 18` PWM output, `GPIO 2` apogee LED, and `FSW,...`/`EVT,...` USB-serial telemetry).
+  Standalone NodeMCU-32S firmware running the complete $50\,\text{Hz}$ GNC stack natively on-board (1.5 s stationary calibration, 3-state Joseph-stabilized KF, 500 Hz sub-stepped actuator observer, 16-step RK4 apogee predictor + Illinois drag inversion, 14-bit `GPIO 18` PWM output, `GPIO 2` apogee LED, and `FSW,...`/`EVT,...` USB-serial telemetry).
 - **[`hardware/tests/test_esp32_gnc_parity.cpp`](hardware/tests/test_esp32_gnc_parity.cpp)**:
   Host C++17 numerical parity test suite verifying [`hardware/esp32_apogee_fsw/airbrake_gnc_core.cpp`](hardware/esp32_apogee_fsw/airbrake_gnc_core.cpp) against MATLAB unit predictions, recorded bench CSV runs, and full-scale $5000\,\text{m}$ flights.
 - **[`hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino`](hardware/esp32_lsm6ds3trc_telemetry/esp32_lsm6ds3trc_telemetry.ino)**:

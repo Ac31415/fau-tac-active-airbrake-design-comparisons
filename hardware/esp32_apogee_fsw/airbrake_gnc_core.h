@@ -149,6 +149,15 @@ void applyBenchOverrides(RocketParams& rocket, GncParams& gnc);
 void isaAtmosFast(double h, double& a_sound, double& rho);
 double isaDensityFast(double h);
 
+// Single-pass 16-step RK4 velocity-domain clean ballistic apogee predictor
+double predictApogeeCleanRk4(
+    double h_curr,
+    double vz_curr,
+    double m_curr,
+    double rho_curr,
+    const RocketParams& rocket,
+    double vz_retract = 6.0);
+
 // 16-step RK4 velocity-domain apogee predictor + Illinois drag inversion solver
 ApogeePrediction predictApogeeAndDragInversion(
     double h_curr,

@@ -143,6 +143,7 @@ switch fsw_state.flight_mode
         if t > 0.02 && (ax_meas > 13.0 || vz_est > 5.0)
             fsw_state.flight_mode = MODE_BOOST;
         end
+        fsw_state.h_pred_filtered = h_est;
         u_cmd = 0.0;
         
     case MODE_BOOST
@@ -152,19 +153,30 @@ switch fsw_state.flight_mode
             fsw_state.flight_mode = MODE_BURNOUT_GUARD;
             fsw_state.t_burnout = t;
         end
+        fsw_state.h_pred_filtered = airbrake_apogee_predictor(...
+            h_est, vz_est, rocket.m_dry, rho_est, rocket, airbrakes, ...
+            design_type, 0.0, [], gnc.min_control_vel_z);
         u_cmd = 0.0;
         
     case MODE_BURNOUT_GUARD
         % Guard delay to allow burnout shock and nozzle pressure equilibration to pass
-        if (t - fsw_state.t_burnout) >= gnc.guard_delay_s
+        if (t - fsw_state.t_burnout) >= (gnc.guard_delay_s - 1e-9)
             fsw_state.flight_mode = MODE_ACTIVE_BRAKE;
             fsw_state.brake_initialized = false;
         end
+        fsw_state.h_pred_filtered = airbrake_apogee_predictor(...
+            h_est, vz_est, rocket.m_dry, rho_est, rocket, airbrakes, ...
+            design_type, 0.0, [], gnc.min_control_vel_z);
         u_cmd = 0.0;
         
     case MODE_ACTIVE_BRAKE
         % Check for apogee approach or low velocity retraction cutoff
         if vz_est <= gnc.min_control_vel_z || vz_est <= gnc.apogee_detect_vel
+            if ~fsw_state.brake_initialized
+                fsw_state.h_pred_filtered = airbrake_apogee_predictor(...
+                    h_est, vz_est, rocket.m_dry, rho_est, rocket, airbrakes, ...
+                    design_type, 0.0, [], gnc.min_control_vel_z);
+            end
             fsw_state.flight_mode = MODE_RETRACT;
             u_cmd = 0.0;
             fsw_state.u_prev = 0.0;
